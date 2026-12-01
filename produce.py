@@ -18,6 +18,9 @@ RULES = ("Rules: use only well-documented facts. If you are not sure about a num
          "Never invent quotes. Do not accuse real people of crimes unless it was proven in court or is widely documented. "
          "Simple spoken English, short sentences, no jargon, no stage directions. "
          "Tell it like a thriller: build tension, name the specific wrong decision and the clear turning point, keep the stakes high.")
+HOOK_RULE = ("HOOK RULES (mandatory): the very first sentence must be under 10 words and open with the most shocking fact, "
+             "number or outcome of the story. Never start with background, a greeting, or 'In this video'. "
+             "Put the ending first, then go back and tell how it happened. Use short, punchy sentences.")
 
 
 # ---------------- helpers ----------------
@@ -76,8 +79,9 @@ def fresh_topic(used):
     names = sorted({u.split(":", 1)[-1] for u in used})
     p = f"""You choose topics for the YouTube channel Rise & Ruin (stick-figure stories about how famous companies rose and then collapsed).
 Pick ONE company or brand with a well-documented rise and fall that US viewers know, with a dramatic turning point and a clear wrong decision.
+Strongly prefer a collapse, bankruptcy, fraud case or scandal that happened in the last 2 years or is in the news right now, because fresh stories get more views. Only pick it if the facts are well documented.
 Do not pick any of these (already used): {', '.join(names) or 'none'}.
-Prefer stories that are in the news or that people still search for. Return ONLY JSON: {{"topic": "Company name"}}"""
+Return ONLY JSON: {{"topic": "Company name"}}"""
     res = ask(p)
     if isinstance(res, list) and res:
         res = res[0]
@@ -106,8 +110,10 @@ def mark_used(topic):
 
 
 # ---------------- script ----------------
-TITLE_RULE = ("Title patterns to use: 'How X Destroyed Itself', 'The Fall of X', 'Why X Failed', 'X: The Rise and Ruin', "
-              "or a short question about the biggest mistake. Put the company name in every title.")
+TITLE_RULE = ("Titles must create curiosity with a specific number or outcome (example: 'How $32B Vanished in Days', "
+              "'Why Red Lobster Went Bankrupt'), never only the topic name. Patterns to use: 'How X Destroyed Itself', "
+              "'The Fall of X', 'Why X Failed', 'X: The Rise and Ruin', or a short question about the biggest mistake. "
+              "Put the company name in every title.")
 
 
 def plan_long(topic, words):
@@ -117,6 +123,7 @@ def plan_long(topic, words):
 Topic: {topic}
 Plan one video of about {words} spoken words with exactly {n} chapters in this order: Hook, Context, The Rise (several chapters if there is room), The Cracks (the mistakes), The Ruin (the collapse), Lessons.
 Each chapter is about {per} words, so about two to three minutes of speech. Every chapter must start with a one-line mini-hook, a question or a high-stakes statement.
+The first 30 seconds must promise the payoff (viewers should know exactly what they will learn by the end).
 Return ONLY JSON with keys:
 title_options: 3 strong YouTube titles, each under 60 characters. {TITLE_RULE}
 description: 2 sentence summary for the description;
@@ -142,8 +149,9 @@ def write_chapter(topic, plan, i, prev_tail):
     ch = chs[i]
     outline = "\n".join(f"{j + 1}. {c.get('name')}: {c.get('summary')}" for j, c in enumerate(chs))
     if i == 0:
-        extra = ("This is the HOOK: open with the shocking outcome (the collapse) and the stakes, in the very first sentence. "
+        extra = (HOOK_RULE + " This is the HOOK chapter: open with the shocking outcome (the collapse) and the stakes. "
                  "Then add one open loop (the real mistake was not what people think) that gets answered later. "
+                 "In the last two sentences, promise the viewer exactly what they will understand by the end. "
                  "Do not say welcome, hello or subscribe.")
     elif i == 1:
         extra = ("Start with a one-line mini-hook. Briefly say who they were. End this chapter with one natural sentence "
@@ -170,7 +178,11 @@ Return ONLY the narration text, plain, with no title and no headings."""
 def plan_short(topic):
     p = f"""You write YouTube Shorts for the channel Rise & Ruin (stick-figure stories about how companies and empires rose and fell).
 Topic: {topic}
-Write a script of about 140 spoken words (50 seconds). Line 1 is a shocking hook (the outcome plus the stakes). Then 4 fast beats: the rise, the crack, the mistake, the ruin. End with one line that makes people follow for the next story.
+Write a script of about 90 spoken words (about 30 seconds). It must follow these rules:
+{HOOK_RULE}
+Line 1 is the hook: a shocking number or outcome in under 10 words, for example "$12 billion vanished, and nobody saw it coming."
+Then 3 fast beats: the rise, the mistake, the ruin. Each beat is 1 or 2 short sentences.
+The LAST line must connect back to the first line, so the Short feels like a loop and viewers replay it. Do not say follow, subscribe or like.
 Return ONLY JSON with keys: title_options (3 titles under 60 characters; {TITLE_RULE}), description (2 lines ending with #Shorts), tags (12 tags), script (the full narration, plain text), thumb_text (2 to 4 capital words), thumb_pose (one of {S.POSE_NAMES}), thumb_props (1 or 2 items from {S.PROP_NAMES}), verify (list of the key facts and numbers to double check).
 {RULES}"""
     plan = ask(p)
@@ -337,12 +349,16 @@ def main():
     titles = plan.get("title_options") or [f"The Rise and Ruin of {topic}"]
     lines = ["TITLE OPTIONS"] + [f"{i + 1}. {clean(t)}" for i, t in enumerate(titles)]
     lines += ["", "DESCRIPTION", clean(plan.get("description", ""))]
-    if not VERTICAL:
+    if VERTICAL:
+        lines += ["Watch the full story: [paste long video link here]"]
+    else:
         lines += ["", "(add your own 2-3 real sources here before uploading)", "", "CHAPTERS"]
         for st, ch in zip(starts, chapters):
             lines.append(f"{stamp(st)} {ch['name']}")
     lines += ["", "TAGS", ", ".join(clean(t) for t in (plan.get("tags") or []))]
-    lines += ["", "PINNED COMMENT", "Which company should we cover next? Tell us below.",
+    pinned = ("Want the full story? Watch the long video on our channel. Which company should we cover next?"
+              if VERTICAL else "Which company should we cover next? Tell us below.")
+    lines += ["", "PINNED COMMENT", pinned,
               "", "VERIFY BEFORE UPLOAD (facts and numbers used)"]
     lines += [f"- {clean(v)}" for v in (plan.get("verify") or [])]
     meta = "\n".join(lines)
