@@ -1,0 +1,68 @@
+name: Produce video
+on:
+  schedule:
+    - cron: "0 6 * * *"
+    - cron: "0 7 * * 2,5"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: long or short
+        default: long
+      minutes:
+        description: length in minutes (long videos only)
+        default: "12.5"
+      topic:
+        description: leave empty to use the next topic from topics.json
+        default: ""
+permissions:
+  contents: write
+concurrency:
+  group: produce
+  cancel-in-progress: false
+env:
+  MODE: ${{ inputs.mode || (github.event.schedule == '0 7 * * 2,5' && 'long' || 'short') }}
+  MINUTES: ${{ inputs.minutes || '10' }}
+  TOPIC: ${{ inputs.topic || '' }}
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Random delay (so the time changes every day)
+        if: github.event_name == 'schedule'
+        run: |
+          S=$((RANDOM * 32768 + RANDOM))
+          D=$((S % 10800))
+          echo "waiting $D seconds"
+          sleep $D
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+      - run: pip install requests edge-tts pillow
+      - run: python produce.py
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$MODE-${{ github.run_number }}" build/video.mp4 build/thumbnail.jpg build/metadata.txt --title "$(cat build/release_title.txt)" --notes-file build/release_notes.md
+      - name: Upload to YouTube (scheduled)
+        continue-on-error: true
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+        run: python upload.py
+      - name: Save progress
+        run: |
+          git config user.name "bot"
+          git config user.email "bot@example.com"
+          git add output
+          git commit -m "progress" || echo "nothing"
+          git pull --rebase || true
+          git push
