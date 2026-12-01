@@ -1,4 +1,4 @@
-import os, json, re, time
+import os, json, re, time, random
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import requests
@@ -6,10 +6,13 @@ import requests
 MODE = (os.environ.get("MODE") or "long").strip().lower()
 SHORT = MODE == "short"
 ET = ZoneInfo("America/New_York")
-# (weekday 0=Mon .. 6=Sun, hour, minute) in US Eastern time
+# (weekday 0=Mon .. 6=Sun, hour, minute) in US Eastern time. This is the CENTER of each slot;
+# the real time is moved randomly by JITTER minutes so it is different every day.
 SLOTS = {"long": [(2, 14, 0), (6, 10, 0)],
          "short": [(0, 19, 0), (1, 19, 0), (2, 19, 0), (3, 19, 0), (4, 19, 0), (5, 15, 0), (6, 15, 0)]}
+JITTER = {"long": (-60, 90), "short": (-120, 90)}
 VIDEO, THUMB, META, STATE = "build/video.mp4", "build/thumbnail.jpg", "build/metadata.txt", "output/schedule.json"
+LINK_PLACEHOLDER = "[paste long video link here]"
 
 
 def parse_meta(text):
@@ -29,10 +32,19 @@ def parse_meta(text):
     return out
 
 
-def build_fields(meta):
+def build_fields(meta, link=None):
     titles = [re.sub(r"^\d+\.\s*", "", t) for t in meta.get("titles", [])]
     title = (titles[0] if titles else "Rise and Ruin")[:100]
-    desc = [l for l in meta.get("desc", []) if not l.startswith("(add your own")]
+    desc = []
+    for l in meta.get("desc", []):
+        if l.startswith("(add your own"):
+            continue
+        if LINK_PLACEHOLDER in l:
+            # use the real long video link when we have one, otherwise drop the line
+            if link:
+                desc.append(f"Watch the full story: {link}")
+            continue
+        desc.append(l)
     text = "\n".join(desc)
     if meta.get("chapters") and not SHORT:
         text += "\n\nChapters\n" + "\n".join(meta["chapters"])
@@ -54,6 +66,11 @@ def load_state():
         return {}
 
 
+def write_state(state):
+    os.makedirs("output", exist_ok=True)
+    json.dump(state, open(STATE, "w"), indent=1)
+
+
 def next_slot(now=None):
     state = load_state()
     now = now or datetime.now(timezone.utc)
@@ -65,11 +82,13 @@ def next_slot(now=None):
             pass
     start = max([now + timedelta(hours=2)] + taken)
     day0 = start.astimezone(ET).date()
+    lo, hi = JITTER[MODE]
     for i in range(0, 200):
         d = day0 + timedelta(days=i)
         for wd, h, mi in sorted(SLOTS[MODE], key=lambda z: z[1]):
             if d.weekday() == wd:
                 dt = datetime(d.year, d.month, d.day, h, mi, tzinfo=ET).astimezone(timezone.utc)
+                dt = dt + timedelta(minutes=random.randint(lo, hi))
                 if dt > start:
                     return dt
     return start + timedelta(days=1)
@@ -79,8 +98,27 @@ def save_slot(dt):
     state = load_state()
     state.setdefault(MODE, []).append(dt.isoformat())
     state[MODE] = state[MODE][-60:]
-    os.makedirs("output", exist_ok=True)
-    json.dump(state, open(STATE, "w"), indent=1)
+    write_state(state)
+
+
+def save_long(vid, when):
+    state = load_state()
+    state.setdefault("long_videos", []).append({"id": vid, "at": when.isoformat() if when else None})
+    state["long_videos"] = state["long_videos"][-30:]
+    write_state(state)
+
+
+def pick_long_link(when):
+    """newest long video that is already public when this Short goes live"""
+    best = None
+    for x in load_state().get("long_videos", []):
+        try:
+            at = datetime.fromisoformat(x["at"]) if x.get("at") else None
+        except Exception:
+            at = None
+        if x.get("id") and at and at < when:
+            best = x["id"]
+    return f"https://youtu.be/{best}" if best else None
 
 
 def token():
@@ -131,8 +169,9 @@ def send(url, path):
 
 def main():
     meta = parse_meta(open(META).read())
-    title, desc, tags = build_fields(meta)
     when = next_slot()
+    link = pick_long_link(when) if SHORT else None
+    title, desc, tags = build_fields(meta, link)
     body = {"snippet": {"title": title, "description": desc, "tags": tags, "categoryId": "27",
                         "defaultLanguage": "en", "defaultAudioLanguage": "en"},
             "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False,
@@ -155,6 +194,8 @@ def main():
     if scheduled:
         save_slot(when)
         print("SCHEDULED for", when.astimezone(ET).strftime("%A %Y-%m-%d %I:%M %p Eastern"))
+    if vid and not SHORT:
+        save_long(vid, when if scheduled else None)
     if vid and os.path.exists(THUMB):
         try:
             t = requests.post("https://www.googleapis.com/upload/youtube/v3/thumbnails/set", timeout=300,
